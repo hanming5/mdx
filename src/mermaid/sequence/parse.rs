@@ -212,8 +212,11 @@ pub(crate) fn parse_sequence(input: &str) -> anyhow::Result<SequenceDiagram> {
         }
 
         // Message — try to parse arrow
-        if let Some(event) = parse_message(line, &mut participants) {
-            push_event!(event);
+        if let Some((message, activation)) = parse_message(line, &mut participants) {
+            push_event!(message);
+            if let Some(activation) = activation {
+                push_event!(activation);
+            }
         }
     }
 
@@ -320,7 +323,14 @@ fn parse_fragment_label(line: &str) -> String {
 /// --x  `DashedCross`
 /// ->   `SolidOpen`
 /// -x   `SolidCross`
-fn parse_message(line: &str, participants: &mut Vec<Participant>) -> Option<Event> {
+///
+/// A `+` or `-` before the target is Mermaid's activation shorthand:
+/// `A->>+B: msg` activates B and `B-->>-A: msg` deactivates B. The matching
+/// `Activate` / `Deactivate` event is returned after the message.
+fn parse_message(
+    line: &str,
+    participants: &mut Vec<Participant>,
+) -> Option<(Event, Option<Event>)> {
     // Try each arrow variant in longest-first order
     let arrows: &[(&str, ArrowStyle)] = &[
         ("-->>", ArrowStyle::DashedArrow),
@@ -337,7 +347,15 @@ fn parse_message(line: &str, participants: &mut Vec<Participant>) -> Option<Even
             let after_arrow = &line[pos + arrow_str.len()..];
             if let Some(colon_pos) = after_arrow.find(':') {
                 let from = line[..pos].trim().to_string();
-                let to = after_arrow[..colon_pos].trim().to_string();
+                let target = after_arrow[..colon_pos].trim();
+                let (to, activates, deactivates) = if let Some(id) = target.strip_prefix('+') {
+                    (id.trim_start(), true, false)
+                } else if let Some(id) = target.strip_prefix('-') {
+                    (id.trim_start(), false, true)
+                } else {
+                    (target, false, false)
+                };
+                let to = to.to_string();
                 let label = after_arrow[colon_pos + 1..].trim().to_string();
 
                 // Validate from/to are non-empty
@@ -356,13 +374,26 @@ fn parse_message(line: &str, participants: &mut Vec<Participant>) -> Option<Even
                     }
                 }
 
-                return Some(Event::Message {
+                let activation = if activates {
+                    Some(Event::Activate {
+                        participant: to.clone(),
+                    })
+                } else if deactivates {
+                    Some(Event::Deactivate {
+                        participant: from.clone(),
+                    })
+                } else {
+                    None
+                };
+
+                let message = Event::Message {
                     from,
                     to,
                     label,
                     arrow: arrow_style.clone(),
                     edge_style: None,
-                });
+                };
+                return Some((message, activation));
             }
         }
     }
@@ -538,6 +569,62 @@ sequenceDiagram
         assert!(
             matches!(&diagram.events[1], Event::Deactivate { participant } if participant == "A")
         );
+    }
+
+    #[test]
+    fn test_parse_activation_shorthand() {
+        let input = "\
+sequenceDiagram
+    Alice->>+John: Hello John, how are you?
+    John-->>-Alice: Great!
+";
+        let diagram = parse_sequence(input).unwrap();
+        let ids: Vec<&str> = diagram.participants.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["Alice", "John"]);
+        assert_eq!(diagram.events.len(), 4);
+        assert!(matches!(
+            &diagram.events[0],
+            Event::Message { from, to, label, .. }
+                if from == "Alice" && to == "John" && label == "Hello John, how are you?"
+        ));
+        assert!(
+            matches!(&diagram.events[1], Event::Activate { participant } if participant == "John")
+        );
+        assert!(matches!(
+            &diagram.events[2],
+            Event::Message { from, to, label, .. }
+                if from == "John" && to == "Alice" && label == "Great!"
+        ));
+        assert!(
+            matches!(&diagram.events[3], Event::Deactivate { participant } if participant == "John")
+        );
+    }
+
+    #[test]
+    fn test_parse_activation_shorthand_inside_fragment() {
+        let input = "\
+sequenceDiagram
+    participant A
+    participant B
+    loop Retry
+        A->>+B: Ping
+        B--x-A: Fail
+    end
+";
+        let diagram = parse_sequence(input).unwrap();
+        assert_eq!(diagram.participants.len(), 2);
+        let Event::Fragment { sections, .. } = &diagram.events[0] else {
+            panic!("Expected Fragment event");
+        };
+        let events = &sections[0].events;
+        assert_eq!(events.len(), 4);
+        assert!(matches!(&events[1], Event::Activate { participant } if participant == "B"));
+        assert!(matches!(
+            &events[2],
+            Event::Message { from, to, arrow: ArrowStyle::DashedCross, .. }
+                if from == "B" && to == "A"
+        ));
+        assert!(matches!(&events[3], Event::Deactivate { participant } if participant == "B"));
     }
 
     #[test]

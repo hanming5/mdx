@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Sequence diagrams understand Mermaid's activation shorthand:
+  `A->>+B: msg` activates B and `B-->>-A: msg` deactivates B, the same as
+  `activate B` / `deactivate B` lines. The `+` or `-` used to become part of
+  the target's name, so the diagram grew extra `+B` and `-A` participants and
+  drew no activation bar.
+
 ## [0.1.23] - 2026-10-27
 
 ### Fixed
